@@ -1,5 +1,8 @@
 package com.sameerasw.overcast.weather.widget
 
+import com.sameerasw.overcast.weather.localizedConditionText
+import com.sameerasw.overcast.weather.model.WeatherCondition
+import com.sameerasw.overcast.ui.theme.SystemFontState
 import android.content.Context
 import android.graphics.Bitmap
 import androidx.compose.runtime.Composable
@@ -21,7 +24,6 @@ import androidx.glance.action.ActionParameters
 import androidx.glance.action.clickable
 import androidx.glance.appwidget.GlanceAppWidget
 import androidx.glance.appwidget.GlanceAppWidgetManager
-import androidx.glance.appwidget.GlanceAppWidgetReceiver
 import androidx.glance.appwidget.SizeMode
 import androidx.glance.appwidget.action.ActionCallback
 import androidx.glance.appwidget.action.actionRunCallback
@@ -38,14 +40,14 @@ import androidx.glance.layout.height
 import androidx.glance.layout.padding
 import androidx.glance.layout.size
 import com.sameerasw.overcast.R
-import com.sameerasw.overcast.data.repository.SettingsRepository
+import com.sameerasw.overcast.weather.DemoMode
 import com.sameerasw.overcast.weather.WeatherFormat
 import com.sameerasw.overcast.weather.WeatherIconSlot
-import com.sameerasw.overcast.weather.WeatherIconStyle
+import com.sameerasw.overcast.weather.icons.WeatherIconArt
 import com.sameerasw.overcast.weather.WeatherRepository
 import androidx.core.graphics.ColorUtils
 
-private const val HOURLY_MIN_HEIGHT_DP = 110f
+private const val HOURLY_MIN_HEIGHT_DP = 120f
 private const val SIDE_ART_MIN_WIDTH_DP = 210f
 private const val HOUR_MIN_WIDTH_DP = 46f
 private const val MAX_HOURS = 8
@@ -54,54 +56,60 @@ val CARD_DEFAULT_BACKGROUND = WidgetBackground.MATERIAL
 
 class CardWidget : GlanceAppWidget() {
     override val sizeMode = SizeMode.Exact
+    override val previewSizeMode = widePreview
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         if (!id.isHostedBy(context, CardWidgetReceiver::class.java)) return
-        WidgetHub.refresh(context)
+        WidgetHub.ensureLoaded(context, id)
         provideContent {
             GlanceTheme {
+                WeatherWidgetUpdater.ConfirmResize()
                 CardRoot()
             }
         }
     }
 
     override suspend fun providePreview(context: Context, widgetCategory: Int) {
-        val style = WeatherIconStyle.fromId(SettingsRepository(context).getWeatherIconStyle())
-        val hours = listOf("11 AM" to "32°", "12 PM" to "32°", "1 PM" to "31°", "2 PM" to "31°", "3 PM" to "31°", "4 PM" to "31°")
-            .map { ForecastItem(it.first, style.icon(WeatherIconSlot.PARTLY_CLOUDY_DAY), it.second) }
+        val sample = WidgetSample(context, WeatherCondition.PARTLY_CLOUDY, hour = 18.15f, tempC = 26.0)
         provideContent {
             GlanceTheme {
                 CardContent(
                     data = CardData(
-                        location = "New York, NY",
-                        temperature = "32°",
-                        highLow = context.getString(R.string.weather_high_low, "32°", "26°"),
-                        condition = "Mostly cloudy",
-                        icon = style.icon(WeatherIconSlot.PARTLY_CLOUDY_DAY),
-                        tintable = style.tintable,
-                        hours = hours,
+                        location = context.getString(R.string.widget_preview_city),
+                        temperature = sample.temperature,
+                        highLow = context.getString(R.string.weather_high_low, sample.temperature(28.0), sample.temperature(19.0)),
+                        condition = context.getString(R.string.condition_partly_cloudy),
+                        icon = sample.icon,
+                        hours = sample.hours(
+                            26.0 to WeatherCondition.PARTLY_CLOUDY,
+                            25.0 to WeatherCondition.CLEAR,
+                            23.0 to WeatherCondition.CLEAR,
+                            22.0 to WeatherCondition.PARTLY_CLOUDY,
+                            21.0 to WeatherCondition.CLOUDY,
+                            20.0 to WeatherCondition.RAIN,
+                            20.0 to WeatherCondition.RAIN,
+                        ),
                     ),
-                    mode = CARD_DEFAULT_BACKGROUND,
-                    weather = null,
-                    spacing = defaultWidgetSpacing(CARD_DEFAULT_BACKGROUND).dp,
+                    mode = WidgetBackground.AMBIENT,
+                    weather = sample.weather,
+                    spacing = widgetPadding(WidgetBackground.AMBIENT),
                 )
             }
         }
     }
 }
 
-class CardWidgetReceiver : GlanceAppWidgetReceiver() {
+class CardWidgetReceiver : WeatherWidgetProvider() {
     override val glanceAppWidget: GlanceAppWidget = CardWidget()
-
-    override fun onDeleted(context: Context, appWidgetIds: IntArray) {
-        super.onDeleted(context, appWidgetIds)
-        val store = WidgetConfigStore(context)
-        appWidgetIds.forEach { store.remove(it) }
-    }
 }
 
 class RefreshWeatherCallback : ActionCallback {
     override suspend fun onAction(context: Context, glanceId: GlanceId, parameters: ActionParameters) {
+        val location = widgetLocation(context, glanceId)
+        if (!WidgetPlaces.followsApp(context, location)) {
+            WeatherWidgetUpdater.refreshPlaces(context.applicationContext, 0L, location)
+            return
+        }
         WeatherRepository.refresh(context, force = true)
         WeatherWidgetUpdater.updateAll(context)
     }
@@ -112,8 +120,7 @@ private class CardData(
     val temperature: String,
     val highLow: String,
     val condition: String,
-    val icon: Int,
-    val tintable: Boolean,
+    val icon: WeatherIconArt,
     val hours: List<ForecastItem>,
 )
 
@@ -121,17 +128,18 @@ private class CardData(
 private fun CardRoot() {
     val context = LocalContext.current
     val glanceId = LocalGlanceId.current
-    val weather by WidgetHub.weather.collectAsState()
+    val weather = rememberWidgetWeather()
     val revision by WidgetHub.revision.collectAsState()
     val appWidgetId = remember(glanceId) { GlanceAppWidgetManager(context).getAppWidgetId(glanceId) }
     val mode = remember(revision) { WidgetConfigStore(context).background(appWidgetId, CARD_DEFAULT_BACKGROUND) }
     val spacing = remember(revision, mode) { resolveSpacing(context, appWidgetId, mode) }
     val current = weather ?: return
     val snapshot = current.snapshot
-    val data = remember(current) {
+    val demo = DemoMode.enabled
+    val data = remember(current, demo) {
         CardData(
             location = snapshot?.locationName?.takeIf { it.isNotBlank() }?.let { name ->
-                listOf(name, snapshot.region).filter { it.isNotBlank() }.joinToString(", ")
+                listOf(DemoMode.name(name), DemoMode.region(snapshot.region)).filter { it.isNotBlank() }.joinToString(", ")
             } ?: context.getString(R.string.widget_weather_empty),
             temperature = snapshot?.let { WeatherFormat.temperature(it.tempC, current.units.temperature) } ?: "--°",
             highLow = snapshot?.let {
@@ -141,9 +149,8 @@ private fun CardRoot() {
                     WeatherFormat.temperature(it.todayLowC(current.now), current.units.temperature),
                 )
             }.orEmpty(),
-            condition = snapshot?.conditionText.orEmpty(),
-            icon = snapshot?.let { current.style.icon(it.condition, it.isDay) } ?: current.style.icon(WeatherIconSlot.CLOUDY),
-            tintable = current.style.tintable,
+            condition = snapshot?.let { localizedConditionText(context, it) }.orEmpty(),
+            icon = snapshot?.let { current.style.art(it.condition, it.isDay) } ?: current.style.art(WeatherIconSlot.CLOUDY),
             hours = hourlyItems(context, current).take(MAX_HOURS),
         )
     }
@@ -152,7 +159,7 @@ private fun CardRoot() {
 
 @Composable
 private fun mutedTint(mode: WidgetBackground): ColorFilter? =
-    if (mode == WidgetBackground.MATERIAL) ColorFilter.tint(GlanceTheme.colors.onSurfaceVariant) else null
+    if (mode.plated) ColorFilter.tint(GlanceTheme.colors.onSurfaceVariant) else null
 
 @Composable
 private fun BitmapImage(bitmap: Bitmap, description: String?, tint: ColorFilter?, density: Float, modifier: GlanceModifier = GlanceModifier) {
@@ -171,7 +178,6 @@ private fun CardContent(
     mode: WidgetBackground,
     weather: WidgetWeather?,
     spacing: Dp,
-    background: GlanceModifier = GlanceModifier,
 ) {
     val context = LocalContext.current
     val size = LocalSize.current
@@ -185,11 +191,11 @@ private fun CardContent(
     val muted = mutedTint(mode)
     val textColor = widgetTextColor(mode)
 
-    val padding = spacing
+    val padding = size.fitSpacing(spacing)
     val innerWidth = size.width - padding * 2
     val innerHeight = size.height - padding * 2
-    val showHourly = size.height.value >= HOURLY_MIN_HEIGHT_DP && data.hours.isNotEmpty()
-    val showSideArt = size.width.value >= SIDE_ART_MIN_WIDTH_DP
+    val showHourly = innerHeight.value >= HOURLY_MIN_HEIGHT_DP && data.hours.isNotEmpty()
+    val showSideArt = innerWidth.value >= SIDE_ART_MIN_WIDTH_DP
     val headerHeight = (innerHeight * 0.15f).coerceIn(18.dp, 28.dp)
     val hourlyHeight = if (showHourly) (innerHeight * 0.38f).coerceIn(44.dp, 100.dp) else 0.dp
     val gap = (innerHeight * 0.03f).coerceIn(2.dp, 8.dp)
@@ -197,7 +203,7 @@ private fun CardContent(
     val midHeight = (innerHeight - headerHeight - hourlyHeight - gap - hourlyGap).coerceAtLeast(24.dp)
 
     val locationSp = (headerHeight.value * 0.66f).coerceIn(12f, 18f)
-    val locationBitmap = remember(data.location, locationSp, innerWidth, textArgb, mutedArgb, shadow) {
+    val locationBitmap = remember(data.location, locationSp, innerWidth, textArgb, mutedArgb, shadow, SystemFontState.enabled) {
         WidgetTemperatureRenderer.renderText(
             context, data.location, locationSp * density * fontScale,
             ((innerWidth - headerHeight - 8.dp).value * density).toInt(), mutedArgb, shadow = shadow,
@@ -206,17 +212,17 @@ private fun CardContent(
 
     val tempHeight = (midHeight * if (data.highLow.isNotEmpty()) 0.64f else 0.9f).coerceAtLeast(20.dp)
     val tempMaxWidth = (innerWidth * if (showSideArt) 0.52f else 0.9f)
-    val tempBitmap = remember(data.temperature, tempMaxWidth, tempHeight, textArgb, shadow) {
+    val tempBitmap = remember(data.temperature, tempMaxWidth, tempHeight, textArgb, shadow, SystemFontState.enabled) {
         WidgetTemperatureRenderer.render(
             context, data.temperature, (tempMaxWidth.value * density).toInt(), (tempHeight.value * density).toInt(),
             textArgb, widthAxis = 100, weightAxis = 400, shadow = shadow,
         )
     }
     val subSp = (midHeight.value * 0.2f).coerceIn(11f, 15f)
-    val highLowBitmap = remember(data.highLow, subSp, tempMaxWidth, mutedArgb, shadow) {
+    val highLowBitmap = remember(data.highLow, subSp, tempMaxWidth, mutedArgb, shadow, SystemFontState.enabled) {
         WidgetTemperatureRenderer.renderText(context, data.highLow, subSp * density * fontScale, (tempMaxWidth.value * density).toInt(), mutedArgb, shadow = shadow)
     }
-    val conditionBitmap = remember(data.condition, subSp, innerWidth, mutedArgb, shadow) {
+    val conditionBitmap = remember(data.condition, subSp, innerWidth, mutedArgb, shadow, SystemFontState.enabled) {
         WidgetTemperatureRenderer.renderText(
             context, data.condition.ifEmpty { " " }, subSp * density * fontScale,
             ((innerWidth * 0.4f).value * density).toInt(), mutedArgb, shadow = shadow,
@@ -224,7 +230,7 @@ private fun CardContent(
     }
     val artSize = (midHeight - (subSp + 6).dp).coerceIn(28.dp, 76.dp)
 
-    WidgetSurface(mode, weather, background) {
+    WidgetSurface(mode, weather) {
         Column(
             modifier = GlanceModifier.fillMaxSize().padding(padding),
             horizontalAlignment = Alignment.Start,
@@ -239,7 +245,7 @@ private fun CardContent(
                 Image(
                     provider = ImageProvider(R.drawable.rounded_refresh_24),
                     contentDescription = context.getString(R.string.widget_refresh),
-                    colorFilter = if (mode == WidgetBackground.MATERIAL) ColorFilter.tint(GlanceTheme.colors.onSurfaceVariant) else ColorFilter.tint(widgetTextColor(mode)),
+                    colorFilter = if (mode.plated) ColorFilter.tint(GlanceTheme.colors.onSurfaceVariant) else ColorFilter.tint(widgetTextColor(mode)),
                     modifier = GlanceModifier.size(headerHeight).padding(2.dp).clickable(actionRunCallback<RefreshWeatherCallback>()),
                 )
             }
@@ -259,9 +265,9 @@ private fun CardContent(
                     Spacer(GlanceModifier.defaultWeight())
                     Column(verticalAlignment = Alignment.CenterVertically, horizontalAlignment = Alignment.CenterHorizontally) {
                         Image(
-                            provider = ImageProvider(data.icon),
+                            provider = data.icon.imageProvider(artSize),
                             contentDescription = data.condition,
-                            colorFilter = if (data.tintable) ColorFilter.tint(textColor) else null,
+                            colorFilter = if (data.icon.tintable) ColorFilter.tint(textColor) else null,
                             modifier = GlanceModifier.size(artSize),
                         )
                         if (data.condition.isNotEmpty()) {
@@ -275,7 +281,6 @@ private fun CardContent(
                 Spacer(GlanceModifier.height(hourlyGap))
                 HourlyStrip(
                     items = data.hours,
-                    tintable = data.tintable,
                     mode = mode,
                     width = innerWidth,
                     height = hourlyHeight,
@@ -289,7 +294,6 @@ private fun CardContent(
 @Composable
 private fun HourlyStrip(
     items: List<ForecastItem>,
-    tintable: Boolean,
     mode: WidgetBackground,
     width: Dp,
     height: Dp,
@@ -318,13 +322,13 @@ private fun HourlyStrip(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         items.take(count).forEach { item ->
-            val tempBitmap = remember(item.primary, tempWidthPx, tempHeight, textArgb, shadow) {
+            val tempBitmap = remember(item.primary, tempWidthPx, tempHeight, textArgb, shadow, SystemFontState.enabled) {
                 WidgetTemperatureRenderer.render(
                     context, item.primary, tempWidthPx, (tempHeight.value * density).toInt(),
                     textArgb, widthAxis = 100, weightAxis = 400, shadow = shadow,
                 )
             }
-            val labelBitmap = remember(item.label, labelSp, labelWidthPx, mutedArgb, shadow) {
+            val labelBitmap = remember(item.label, labelSp, labelWidthPx, mutedArgb, shadow, SystemFontState.enabled) {
                 WidgetTemperatureRenderer.renderText(context, item.label, labelSp * density * fontScale, labelWidthPx, mutedArgb, shadow = shadow)
             }
             Column(
@@ -335,9 +339,9 @@ private fun HourlyStrip(
                 BitmapImage(tempBitmap, item.primary, textTint, density)
                 Spacer(GlanceModifier.height(2.dp))
                 Image(
-                    provider = ImageProvider(item.icon),
+                    provider = item.icon.imageProvider(iconSize),
                     contentDescription = null,
-                    colorFilter = if (tintable) ColorFilter.tint(textColor) else null,
+                    colorFilter = if (item.icon.tintable) ColorFilter.tint(textColor) else null,
                     modifier = GlanceModifier.size(iconSize),
                 )
                 Spacer(GlanceModifier.height(2.dp))

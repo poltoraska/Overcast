@@ -1,5 +1,6 @@
 package com.sameerasw.overcast.weather.provider
 
+import com.sameerasw.overcast.R
 import com.sameerasw.overcast.weather.model.AlertSeverity
 import com.sameerasw.overcast.weather.model.CityResult
 import com.sameerasw.overcast.weather.model.WeatherExtras
@@ -19,6 +20,8 @@ class VisualCrossingProvider : WeatherProvider {
     override val displayName = "Visual Crossing"
     override val requiresApiKey = true
     override val signupUrl = "https://www.visualcrossing.com/sign-up"
+    override val descriptionRes = R.string.provider_about_visualcrossing
+    override val hasAlerts = true
 
     override suspend fun fetch(location: WeatherLocation, apiKey: String?): WeatherSnapshot {
         val key = apiKey?.trim().orEmpty()
@@ -62,7 +65,7 @@ class VisualCrossingProvider : WeatherProvider {
                     )
                 }
             }
-        }.take(HOURLY_COUNT)
+        }.take(MAX_FORECAST_HOURS)
 
         val alertArray = json.optJSONArray("alerts")
         val alerts = buildList {
@@ -158,6 +161,5 @@ class VisualCrossingProvider : WeatherProvider {
 
     private companion object {
         const val HOUR_MS = 60 * 60 * 1000L
-        const val HOURLY_COUNT = 24
     }
 }

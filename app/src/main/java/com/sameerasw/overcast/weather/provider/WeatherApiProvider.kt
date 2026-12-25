@@ -1,5 +1,6 @@
 package com.sameerasw.overcast.weather.provider
 
+import com.sameerasw.overcast.R
 import com.sameerasw.overcast.weather.MoonPhase
 import com.sameerasw.overcast.weather.model.AlertSeverity
 import com.sameerasw.overcast.weather.model.CityResult
@@ -27,6 +28,8 @@ class WeatherApiProvider : WeatherProvider {
     override val displayName = "WeatherAPI.com"
     override val requiresApiKey = true
     override val signupUrl = "https://www.weatherapi.com/signup.aspx"
+    override val descriptionRes = R.string.provider_about_weatherapi
+    override val hasAlerts = true
 
     override suspend fun fetch(location: WeatherLocation, apiKey: String?): WeatherSnapshot {
         val key = apiKey?.trim().orEmpty()
@@ -60,7 +63,10 @@ class WeatherApiProvider : WeatherProvider {
         }
     }
 
-    private suspend fun get(endpoint: String, query: String): String = withContext(Dispatchers.IO) {
+    private suspend fun get(endpoint: String, query: String): String =
+        HttpCache.get("$BASE_URL/$endpoint?$query") { request(endpoint, query) }
+
+    private suspend fun request(endpoint: String, query: String): String = withContext(Dispatchers.IO) {
         val connection = try {
             URL("$BASE_URL/$endpoint?$query").openConnection() as HttpURLConnection
         } catch (e: IOException) {
@@ -112,7 +118,7 @@ class WeatherApiProvider : WeatherProvider {
                     )
                 }
             }
-        }.take(HOURLY_COUNT)
+        }.take(MAX_FORECAST_HOURS)
 
         val alertArray = json.optJSONObject("alerts")?.optJSONArray("alert") ?: JSONArray()
         val alerts = (0 until alertArray.length()).map { i ->
@@ -219,6 +225,5 @@ class WeatherApiProvider : WeatherProvider {
         const val BASE_URL = "https://api.weatherapi.com/v1"
         const val TIMEOUT_MS = 15_000
         const val HOUR_MS = 60 * 60 * 1000L
-        const val HOURLY_COUNT = 24
     }
 }

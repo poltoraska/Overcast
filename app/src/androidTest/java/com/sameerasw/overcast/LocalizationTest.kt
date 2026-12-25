@@ -41,7 +41,7 @@ class LocalizationTest {
         val localized = app.createConfigurationContext(configuration)
         if (language.startsWith("ru") || language.startsWith("uk")) {
             org.junit.Assume.assumeTrue("Translation resources are supplied by a separate PR",
-                localized.getString(R.string.condition_clear) != context("en").getString(R.string.condition_clear))
+                localized.getString(R.string.condition_overcast) != context("en").getString(R.string.condition_overcast))
         }
         return localized
     }
@@ -166,8 +166,8 @@ class LocalizationTest {
     @Test
     fun ukrainianWidgetPickerAndPreview() {
         val uk = context("uk-UA")
-        val preview = LayoutInflater.from(uk).inflate(R.layout.widget_preview_weather, null) as ViewGroup
-        assertEquals("Мінлива хмарність", ((preview.getChildAt(1) as ViewGroup).getChildAt(1) as TextView).text.toString())
+        val sample = com.sameerasw.overcast.weather.widget.WidgetSample(uk, WeatherCondition.CLEAR, 12f)
+        assertEquals("Сьогодні", sample.days(Triple(20.0, 10.0, WeatherCondition.CLEAR)).first().label)
         assertEquals("Відкрийте Overcast", uk.getString(R.string.widget_weather_empty))
         assertEquals("Налаштування віджета", uk.getString(R.string.widget_config_title))
         assertWidgetPicker(uk)
@@ -180,7 +180,7 @@ class LocalizationTest {
 
     private fun assertWidgetPicker(localeContext: Context) {
         val namespace = "http://schemas.android.com/apk/res/android"
-        val widgets = listOf("WeatherWidgetReceiver", "HourlyWidgetReceiver", "DailyWidgetReceiver", "NowcastWidgetReceiver", "AqiWidgetReceiver")
+        val widgets = listOf("WeatherWidgetReceiver", "HourlyWidgetReceiver", "DailyWidgetReceiver", "NowcastWidgetReceiver", "AqiWidgetReceiver", "CardWidgetReceiver", "PillWidgetReceiver")
         widgets.forEach { receiver ->
             val component = ComponentName(localeContext.packageName, "com.sameerasw.overcast.weather.widget.$receiver")
             val info = localeContext.packageManager.getReceiverInfo(component, PackageManager.GET_META_DATA)
@@ -199,9 +199,8 @@ class LocalizationTest {
     @Test
     fun widgetPreviewAndConfigurationUseRussianResources() {
         val ru = context("ru")
-        val preview = LayoutInflater.from(ru).inflate(R.layout.widget_preview_weather, null) as ViewGroup
-        val subtitle = (preview.getChildAt(1) as ViewGroup).getChildAt(1) as TextView
-        assertEquals("Переменная облачность", subtitle.text.toString())
+        val sample = com.sameerasw.overcast.weather.widget.WidgetSample(ru, WeatherCondition.CLEAR, 12f)
+        assertEquals("Сейчас", sample.hours(20.0 to WeatherCondition.CLEAR).first().label)
         assertEquals("чт", widgetPreviewDay(ru, java.util.Calendar.THURSDAY).trimEnd('.'))
         WidgetBackground.entries.filter { it != WidgetBackground.MATERIAL }.forEach {
             assertTrue(ru.getString(it.labelRes).any { char -> char in '\u0400'..'\u04ff' })

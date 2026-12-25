@@ -1,22 +1,33 @@
 package com.sameerasw.overcast.weather.wallpaper
 
-import android.content.SharedPreferences
 import android.app.KeyguardManager
+import android.app.WallpaperColors
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.SharedPreferences
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import android.graphics.Shader
 import android.graphics.drawable.Drawable
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.service.wallpaper.WallpaperService
 import android.view.Choreographer
 import android.view.SurfaceHolder
+import androidx.annotation.RequiresApi
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Canvas as ComposeCanvas
 import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
@@ -24,24 +35,31 @@ import androidx.compose.ui.util.lerp
 import androidx.core.content.ContextCompat
 import com.sameerasw.overcast.data.repository.SettingsRepository
 import com.sameerasw.overcast.ui.features.weather.WeatherPalette
+import com.sameerasw.overcast.ui.features.weather.atSkyTime
 import com.sameerasw.overcast.ui.features.weather.drawSkyBody
 import com.sameerasw.overcast.ui.features.weather.drawableRes
 import com.sameerasw.overcast.ui.features.weather.sceneTint
+import com.sameerasw.overcast.ui.features.weather.skySunAnchor
 import com.sameerasw.overcast.utils.DeviceUtils
+import com.sameerasw.overcast.weather.WeatherFormat
 import com.sameerasw.overcast.weather.WeatherRepository
+import com.sameerasw.overcast.weather.effects.SunAnchor
 import com.sameerasw.overcast.weather.effects.WeatherEffectSpec
 import com.sameerasw.overcast.weather.effects.WeatherEffectsRenderer
 import com.sameerasw.overcast.weather.effects.WeatherSimulation
 import com.sameerasw.overcast.weather.model.WeatherSnapshot
+import com.sameerasw.overcast.weather.scene.LocationScene
+import com.sameerasw.overcast.weather.scene.SceneCatalog
+import com.sameerasw.overcast.weather.scene.SceneDrawable
 import com.sameerasw.overcast.weather.scene.SceneRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import kotlin.math.sqrt
-import androidx.compose.ui.graphics.Canvas as ComposeCanvas
 
 class OvercastWallpaperService : WallpaperService() {
     override fun onCreateEngine(): Engine = WeatherEngine()
@@ -74,6 +92,7 @@ class OvercastWallpaperService : WallpaperService() {
         private var lockCheckedAt = 0L
         private var smooth = settings.isWallpaperSmoothEnabled()
         private var skyKey: List<Any>? = null
+        private var reportedColors: List<Int>? = null
         private var fadeTop = Float.NaN
         private var fadeBottom = Float.NaN
 
@@ -123,9 +142,15 @@ class OvercastWallpaperService : WallpaperService() {
             loadScene()
         }
 
+        private val screenOffReceiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) = reportColors()
+        }
+
         override fun onCreate(surfaceHolder: SurfaceHolder) {
             super.onCreate(surfaceHolder)
+            ContextCompat.registerReceiver(applicationContext, screenOffReceiver, IntentFilter(Intent.ACTION_SCREEN_OFF), ContextCompat.RECEIVER_NOT_EXPORTED)
             settings.registerChangeListener(settingsListener)
+            scope.launch { SceneCatalog.scenes.drop(1).collect { loadScene() } }
             scope.launch {
                 WeatherRepository.ensureLoaded(applicationContext)
                 if (WeatherRepository.isStale(applicationContext)) launch { WeatherRepository.refresh(applicationContext) }
@@ -134,6 +159,7 @@ class OvercastWallpaperService : WallpaperService() {
                     realSnapshot = state.snapshot
                     shown = null
                     if (placeChanged || sceneDrawable == null) loadScene()
+                    reportColors()
                 }
             }
         }
@@ -142,9 +168,35 @@ class OvercastWallpaperService : WallpaperService() {
             val current = realSnapshot ?: return
             sceneJob?.cancel()
             sceneJob = scope.launch {
-                val type = runCatching { SceneRepository.current(applicationContext, current.locationName) }.getOrNull()
-                sceneDrawable = type?.let { ContextCompat.getDrawable(applicationContext, it.drawableRes)?.mutate() }
+                val scene = runCatching { SceneRepository.current(applicationContext, current.locationName) }.getOrNull()
+                sceneDrawable = when (scene) {
+                    is LocationScene.Generic -> ContextCompat.getDrawable(applicationContext, scene.type.drawableRes)?.mutate()
+                    is LocationScene.Place -> SceneDrawable(scene.place.scene)
+                    null -> null
+                }
             }
+        }
+
+        @RequiresApi(Build.VERSION_CODES.O_MR1)
+        override fun onComputeColors(): WallpaperColors? {
+            val colors = reportedColors ?: currentColors()?.also { reportedColors = it } ?: return null
+            val (primary, secondary, tertiary) = colors
+            return WallpaperColors(Color.valueOf(primary), Color.valueOf(secondary), Color.valueOf(tertiary))
+        }
+
+        private fun currentColors(): List<Int>? {
+            val presentation = present(System.currentTimeMillis())
+            if (presentation.snapshot == null) return null
+            return with(presentation.palette) { listOf(glow.toArgb(), glowSecondary.toArgb(), accent.toArgb()) }
+        }
+
+        private fun reportColors() {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O_MR1) return
+            if (reportedColors != null && power?.isInteractive != false) return
+            val colors = currentColors() ?: return
+            if (colors == reportedColors) return
+            reportedColors = colors
+            notifyColorsChanged()
         }
 
         override fun onVisibilityChanged(visible: Boolean) {
@@ -182,6 +234,7 @@ class OvercastWallpaperService : WallpaperService() {
 
         override fun onDestroy() {
             stopFrames()
+            applicationContext.unregisterReceiver(screenOffReceiver)
             settings.unregisterChangeListener(settingsListener)
             scope.cancel()
             super.onDestroy()
@@ -192,11 +245,15 @@ class OvercastWallpaperService : WallpaperService() {
             val simulation = settings.getSimulatedWeather()
             val timeOverride = settings.getSimulatedTimeOfDay()
             val tempOverride = settings.getSimulatedTempC()
-            val snapshot = realSnapshot
-                ?.let { real -> simulation?.let { WeatherSimulation.apply(real, it) } ?: real }
+            val fetched = realSnapshot
+                ?.let { real ->
+                    simulation?.let { WeatherSimulation.apply(real, it) }
+                        ?: real.atTime(WeatherSimulation.timeFor(real, timeOverride, now)) { WeatherFormat.conditionLabel(applicationContext, it) }
+                }
                 ?.let { WeatherSimulation.withTimeOfDay(it, timeOverride) }
                 ?.let { s -> tempOverride?.let { s.copy(tempC = it) } ?: s }
-            val clock = WeatherSimulation.timeFor(snapshot, timeOverride, now)
+            val clock = WeatherSimulation.timeFor(fetched, timeOverride, now)
+            val snapshot = fetched?.atSkyTime(clock)
             val effects = snapshot != null && settings.isWallpaperEffectsEnabled() && settings.isWeatherEffectsEnabled() && !DeviceUtils.isPowerSaveMode(applicationContext)
             val spec = if (effects && snapshot != null) simulation?.spec ?: WeatherEffectSpec.from(snapshot) else WeatherEffectSpec.None
             return Presentation(snapshot, WeatherPalette.from(snapshot, clock, timeOverride), spec, clock, now / 60_000L).also { shown = it }
@@ -254,8 +311,21 @@ class OvercastWallpaperService : WallpaperService() {
             renderer.update(presentation.spec)
             canvas.save()
             lerp(EFFECTS_START_SCALE, 1f, intro).let { canvas.scale(it, it, width / 2f, height / 2f) }
-            drawScope.draw(density, LayoutDirection.Ltr, composeCanvas, Size(width, height)) { renderer.draw(this, t, dt, EFFECT_STRENGTH) }
+            drawScope.draw(density, LayoutDirection.Ltr, composeCanvas, Size(width, height)) {
+                val anchor = presentation.snapshot?.let { sunInEffects(it, presentation.clock, width, height, intro) }
+                renderer.draw(this, t, dt, EFFECT_STRENGTH, anchor)
+            }
             canvas.restore()
+        }
+
+        // The sky and the effects zoom around different points, so the rays' origin is mapped from one to the other.
+        private fun DrawScope.sunInEffects(snapshot: WeatherSnapshot, time: Long, width: Float, height: Float, intro: Float): SunAnchor? {
+            val skyHeight = height * SKY_FRACTION
+            val anchor = skySunAnchor(snapshot, time, Size(width, skyHeight)) ?: return null
+            val skyPivot = Offset(width / 2f, skyHeight * 0.66f)
+            val effectsPivot = Offset(width / 2f, height / 2f)
+            val onScreen = skyPivot + (anchor.offset - skyPivot) * lerp(SKY_START_SCALE, 1f, intro)
+            return SunAnchor(effectsPivot + (onScreen - effectsPivot) / lerp(EFFECTS_START_SCALE, 1f, intro), anchor.strength)
         }
 
         private fun drawScene(canvas: Canvas, drawable: Drawable, palette: WeatherPalette, width: Float, bottom: Float) {
@@ -270,7 +340,7 @@ class OvercastWallpaperService : WallpaperService() {
             if (top != fadeTop || bottom != fadeBottom) {
                 fadePaint.shader = LinearGradient(
                     0f, top, 0f, bottom,
-                    intArrayOf(android.graphics.Color.BLACK, android.graphics.Color.BLACK, android.graphics.Color.TRANSPARENT),
+                    intArrayOf(Color.BLACK, Color.BLACK, Color.TRANSPARENT),
                     floatArrayOf(0f, 0.45f, 1f),
                     Shader.TileMode.CLAMP,
                 )

@@ -1,7 +1,8 @@
 package com.sameerasw.overcast.weather.widget
 
+import com.sameerasw.overcast.weather.model.WeatherCondition
+import com.sameerasw.overcast.ui.theme.SystemFontState
 import android.content.Context
-import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
@@ -30,7 +31,6 @@ import androidx.glance.LocalSize
 import androidx.glance.action.clickable
 import androidx.glance.appwidget.GlanceAppWidget
 import androidx.glance.appwidget.GlanceAppWidgetManager
-import androidx.glance.appwidget.GlanceAppWidgetReceiver
 import androidx.glance.appwidget.SizeMode
 import androidx.glance.appwidget.action.actionStartActivity
 import androidx.glance.appwidget.provideContent
@@ -41,12 +41,9 @@ import androidx.glance.layout.fillMaxSize
 import androidx.glance.layout.padding
 import androidx.glance.layout.size
 import androidx.glance.unit.ColorProvider
-import com.sameerasw.overcast.R
-import com.sameerasw.overcast.data.repository.SettingsRepository
-import com.sameerasw.overcast.ui.activities.WeatherActivity
 import com.sameerasw.overcast.weather.WeatherFormat
 import com.sameerasw.overcast.weather.WeatherIconSlot
-import com.sameerasw.overcast.weather.WeatherIconStyle
+import com.sameerasw.overcast.weather.icons.WeatherIconArt
 import kotlin.math.min
 
 private const val CAPSULE_LENGTH = 1.11f
@@ -54,49 +51,45 @@ private const val CAPSULE_WIDTH = 0.73f
 
 class PillWidget : GlanceAppWidget() {
     override val sizeMode = SizeMode.Exact
+    override val previewSizeMode = squarePreview
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         if (!id.isHostedBy(context, PillWidgetReceiver::class.java)) return
-        WidgetHub.refresh(context)
+        WidgetHub.ensureLoaded(context, id)
         provideContent {
             GlanceTheme {
+                WeatherWidgetUpdater.ConfirmResize()
                 PillRoot()
             }
         }
     }
 
     override suspend fun providePreview(context: Context, widgetCategory: Int) {
-        val style = WeatherIconStyle.fromId(SettingsRepository(context).getWeatherIconStyle())
+        val sample = WidgetSample(context, WeatherCondition.PARTLY_CLOUDY, hour = 21f, tempC = 11.0)
         provideContent {
             GlanceTheme {
-                PillContent("11°", style.icon(WeatherIconSlot.PARTLY_CLOUDY_NIGHT), style.tintable, WidgetTheme.SYSTEM)
+                PillContent(sample.temperature, sample.icon, WidgetTheme.SYSTEM)
             }
         }
     }
 }
 
-class PillWidgetReceiver : GlanceAppWidgetReceiver() {
+class PillWidgetReceiver : WeatherWidgetProvider() {
     override val glanceAppWidget: GlanceAppWidget = PillWidget()
-
-    override fun onDeleted(context: Context, appWidgetIds: IntArray) {
-        super.onDeleted(context, appWidgetIds)
-        val store = WidgetConfigStore(context)
-        appWidgetIds.forEach { store.remove(it) }
-    }
 }
 
 @Composable
 private fun PillRoot() {
     val context = LocalContext.current
     val glanceId = LocalGlanceId.current
-    val weather by WidgetHub.weather.collectAsState()
+    val weather = rememberWidgetWeather()
     val revision by WidgetHub.revision.collectAsState()
     val theme = remember(revision) { WidgetConfigStore(context).theme(GlanceAppWidgetManager(context).getAppWidgetId(glanceId)) }
     val current = weather ?: return
     val snapshot = current.snapshot
     val temperature = snapshot?.let { WeatherFormat.temperature(it.tempC, current.units.temperature) } ?: "--°"
-    val icon = snapshot?.let { current.style.icon(it.condition, it.isDay) } ?: current.style.icon(WeatherIconSlot.CLOUDY)
-    PillContent(temperature, icon, current.style.tintable, theme)
+    val icon = snapshot?.let { current.style.art(it.condition, it.isDay) } ?: current.style.art(WeatherIconSlot.CLOUDY)
+    PillContent(temperature, icon, theme, current.location)
 }
 
 private class PillColors(val container: ColorProvider, val content: ColorProvider)
@@ -131,7 +124,7 @@ private fun capsule(sidePx: Int): Bitmap {
 }
 
 @Composable
-private fun PillContent(temperature: String, icon: Int, tintable: Boolean, theme: WidgetTheme) {
+private fun PillContent(temperature: String, icon: WeatherIconArt, theme: WidgetTheme, location: WidgetLocation = WidgetLocation.App) {
     val context = LocalContext.current
     val size = LocalSize.current
     val density = context.resources.displayMetrics.density
@@ -142,7 +135,7 @@ private fun PillContent(temperature: String, icon: Int, tintable: Boolean, theme
     val iconSize = side * 0.38f
 
     val shape = remember(sidePx) { capsule(sidePx) }
-    val tempBitmap = remember(temperature, sidePx) {
+    val tempBitmap = remember(temperature, sidePx, SystemFontState.enabled) {
         WidgetTemperatureRenderer.render(
             context, temperature, (side.value * 0.48f * density).toInt(), (tempHeight.value * density).toInt(),
             WIDGET_TEXT_ARGB, widthAxis = 100, weightAxis = 300, shadow = false,
@@ -152,7 +145,7 @@ private fun PillContent(temperature: String, icon: Int, tintable: Boolean, theme
     val tempBitmapHeight = (tempBitmap.height / density).dp
 
     Box(
-        modifier = GlanceModifier.fillMaxSize().clickable(actionStartActivity(Intent(context, WeatherActivity::class.java))),
+        modifier = GlanceModifier.fillMaxSize().clickable(actionStartActivity(openAppIntent(context, location))),
         contentAlignment = Alignment.Center,
     ) {
         Box(modifier = GlanceModifier.size(side)) {
@@ -174,9 +167,9 @@ private fun PillContent(temperature: String, icon: Int, tintable: Boolean, theme
             }
             Box(modifier = GlanceModifier.fillMaxSize().padding(start = side * 0.12f, top = side * 0.5f)) {
                 Image(
-                    provider = ImageProvider(icon),
+                    provider = icon.imageProvider(iconSize),
                     contentDescription = null,
-                    colorFilter = if (tintable) ColorFilter.tint(colors.content) else null,
+                    colorFilter = if (icon.tintable) ColorFilter.tint(colors.content) else null,
                     modifier = GlanceModifier.size(iconSize),
                 )
             }

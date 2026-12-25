@@ -3,15 +3,22 @@ package com.sameerasw.overcast.weather.widget
 import android.content.Context
 import androidx.annotation.StringRes
 import com.sameerasw.overcast.R
+import com.sameerasw.overcast.utils.DeviceUtils
 
 enum class WidgetBackground(val id: String, @StringRes val labelRes: Int) {
     NONE("none", R.string.widget_bg_none),
     AMBIENT("ambient", R.string.widget_bg_ambient),
     MATERIAL("material", R.string.widget_bg_material),
+    BLUR("blur", R.string.widget_bg_blur),
     ;
 
+    // Draws its own surface, so content takes the theme colours rather than white.
+    val plated: Boolean get() = this == MATERIAL || this == BLUR
+
     companion object {
-        fun fromId(id: String?): WidgetBackground = entries.firstOrNull { it.id == id } ?: NONE
+        val available: List<WidgetBackground> get() = entries.filter { it != BLUR || DeviceUtils.supportsWidgetBlur }
+
+        fun fromId(id: String?): WidgetBackground = available.firstOrNull { it.id == id } ?: NONE
     }
 }
 
@@ -37,7 +44,7 @@ enum class WidgetTheme(val id: String, @StringRes val labelRes: Int) {
     }
 }
 
-// Each placed widget remembers its own background and forecast row.
+// Each placed widget remembers its own location, background and forecast row.
 class WidgetConfigStore(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences("overcast_widget_prefs", Context.MODE_PRIVATE)
 
@@ -67,8 +74,15 @@ class WidgetConfigStore(context: Context) {
         prefs.edit().putFloat("spacing_$appWidgetId", spacing).apply()
     }
 
+    fun location(appWidgetId: Int): WidgetLocation = WidgetLocation.decode(prefs.getString("location_$appWidgetId", null))
+
+    fun setLocation(appWidgetId: Int, location: WidgetLocation) {
+        prefs.edit().putString("location_$appWidgetId", WidgetLocation.encode(location)).apply()
+    }
+
     fun remove(appWidgetId: Int) {
-        prefs.edit().remove(key(appWidgetId)).remove("forecast_$appWidgetId").remove("spacing_$appWidgetId").remove("theme_$appWidgetId").apply()
+        prefs.edit().remove(key(appWidgetId)).remove("forecast_$appWidgetId").remove("spacing_$appWidgetId").remove("theme_$appWidgetId")
+            .remove("location_$appWidgetId").apply()
     }
 
     private fun key(appWidgetId: Int) = "background_$appWidgetId"

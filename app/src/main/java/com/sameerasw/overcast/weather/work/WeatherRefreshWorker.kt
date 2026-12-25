@@ -12,16 +12,21 @@ import com.sameerasw.overcast.data.repository.SettingsRepository
 import com.sameerasw.overcast.weather.WeatherRepository
 import com.sameerasw.overcast.weather.notify.WeatherNotifications
 import com.sameerasw.overcast.weather.provider.WeatherProviders
+import com.sameerasw.overcast.weather.widget.WeatherWidgetUpdater
+import com.sameerasw.overcast.weather.widget.WidgetRedraw
 import java.util.concurrent.TimeUnit
 
 class WeatherRefreshWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
-        WeatherRepository.refresh(applicationContext)
-        WeatherRepository.state.value.snapshot?.let {
-            WeatherNotifications.checkRainSoon(applicationContext, it)
-            WeatherNotifications.checkSkyEvents(applicationContext, it)
-        }
+        // A successful refresh redraws the widgets itself.
+        if (!WeatherRepository.refresh(applicationContext)) WidgetRedraw.redraw(applicationContext)
+        WeatherRepository.state.value.snapshot?.let { WeatherNotifications.checkAll(applicationContext, it) }
+        WeatherWidgetUpdater.refreshPlaces(applicationContext, PLACE_MAX_AGE_MS)
         return Result.success()
+    }
+
+    private companion object {
+        const val PLACE_MAX_AGE_MS = 5 * 60_000L
     }
 }
 

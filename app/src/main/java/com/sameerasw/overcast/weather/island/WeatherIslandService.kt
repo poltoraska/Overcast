@@ -1,14 +1,17 @@
 package com.sameerasw.overcast.weather.island
 
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.delay
 import android.content.SharedPreferences
 import android.os.Build
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.runtime.Composable
-import com.sameerasw.overcast.ui.theme.Typography
+import com.sameerasw.overcast.ui.theme.AppTypography
 import androidx.compose.ui.platform.LocalContext
 import com.sameerasw.island.sdk.HostInfo
+import com.sameerasw.island.sdk.IslandCardShape
 import com.sameerasw.island.sdk.IslandHostHandle
 import com.sameerasw.island.sdk.IslandSurfaceKey
 import com.sameerasw.island.sdk.compose.ComposeIslandProviderService
@@ -25,6 +28,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+
+private const val INSIGHT_REFRESH_MS = 5 * 60_000L
 
 class WeatherIslandService : ComposeIslandProviderService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -54,11 +59,18 @@ class WeatherIslandService : ComposeIslandProviderService() {
                     WeatherRepository.refresh(applicationContext, force = true, fallbackToSaved = true)
                 }
             }
-            combine(WeatherRepository.state, settingsTick) { state, _ -> state }.collect {
+            val clock = flow {
+                while (true) {
+                    emit(Unit)
+                    delay(INSIGHT_REFRESH_MS)
+                }
+            }
+            combine(WeatherRepository.state, settingsTick, clock) { state, _, _ -> state }.collect {
                 val weather = loadWidgetWeather(applicationContext)
                 WeatherIslandState.set(weather)
                 val snapshot = weather.snapshot
-                val content = WeatherIslandPayload.build(applicationContext, settings, snapshot)
+                val latitude = WeatherRepository.lastKnownLocation(applicationContext)?.latitude
+                val content = WeatherIslandPayload.build(applicationContext, settings, snapshot, latitude)
                 host.publish(content.payload, content.assets)
                 announceAlerts(host, snapshot)
             }
@@ -67,6 +79,7 @@ class WeatherIslandService : ComposeIslandProviderService() {
 
     override fun onOptionChanged(key: String, checked: Boolean) {
         when (key) {
+            WeatherIslandPayload.OPTION_DYNAMIC -> settings.setIslandDynamicInfo(checked)
             WeatherIslandPayload.OPTION_ICON -> settings.setIslandShowIcon(checked)
             WeatherIslandPayload.OPTION_TEMP -> settings.setIslandShowTemp(checked)
             WeatherIslandPayload.OPTION_FEELS -> settings.setIslandShowFeelsLike(checked)
@@ -81,13 +94,22 @@ class WeatherIslandService : ComposeIslandProviderService() {
     }
 
     override fun hasExpandedContent(itemKey: String): Boolean =
-        itemKey == WeatherIslandPayload.ITEM_KEY || itemKey == IslandSurfaceKey.brief(WeatherIslandPayload.ITEM_KEY)
+        itemKey == WeatherIslandPayload.ITEM_KEY || itemKey == IslandSurfaceKey.brief(WeatherIslandPayload.ITEM_KEY) ||
+            IslandSurfaceKey.isCard(itemKey)
 
     @Composable
     override fun ExpandedContent(itemKey: String) {
         val context = LocalContext.current
         val colors = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) dynamicDarkColorScheme(context) else darkColorScheme()
-        MaterialTheme(colorScheme = colors, typography = Typography) {
+        MaterialTheme(colorScheme = colors, typography = AppTypography) {
+            if (IslandSurfaceKey.isCard(itemKey)) {
+                WeatherIslandCard(
+                    host = hostInfoState.value,
+                    square = IslandSurfaceKey.cardShape(itemKey) == IslandCardShape.SQUARE,
+                    onSnapshot = { host?.snapshot(itemKey, it) },
+                )
+                return@MaterialTheme
+            }
             WeatherIslandExpanded(
                 host = hostInfoState.value,
                 onOpenApp = { host?.openApp(itemKey) },
@@ -101,7 +123,7 @@ class WeatherIslandService : ComposeIslandProviderService() {
 
     private suspend fun announceAlerts(host: IslandHostHandle, snapshot: WeatherSnapshot?) {
         if (snapshot == null) return
-        val severe = snapshot.activeAlerts().filter { it.severity.isSevere }
+        val severe = snapshot.activeAlerts().filter { it.isUrgent }
         if (severe.isEmpty()) return
         val fresh = WeatherRepository.takeUnnotifiedAlerts(applicationContext, severe.map { it.id })
         if (fresh.isNotEmpty()) host.peek(WeatherIslandPayload.ITEM_KEY)

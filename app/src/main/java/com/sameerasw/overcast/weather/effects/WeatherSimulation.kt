@@ -3,7 +3,11 @@ package com.sameerasw.overcast.weather.effects
 import android.content.Context
 import com.sameerasw.overcast.R
 
+import com.sameerasw.overcast.weather.model.WeatherExtras
+import com.sameerasw.overcast.weather.model.MinutelyPrecipitation
+import com.sameerasw.overcast.weather.Nowcast
 import com.sameerasw.overcast.weather.effects.WeatherEffectLayer.Clouds
+import com.sameerasw.overcast.weather.model.AlertKind
 import com.sameerasw.overcast.weather.model.AlertSeverity
 import com.sameerasw.overcast.weather.model.WeatherAlert
 import com.sameerasw.overcast.weather.model.WeatherCondition
@@ -18,7 +22,31 @@ import com.sameerasw.overcast.weather.effects.WeatherEffectLayer.SunGlow
 
 class WeatherSimulationPreset(val id: String, val label: String, val spec: WeatherEffectSpec)
 
+class RainSimulationPreset(val id: String, val label: String, val mm: List<Double>)
+
 class AlertSimulationPreset(val id: String, val label: String, val severities: List<AlertSeverity>)
+
+val AlertKind.label: String get() = name.lowercase().replaceFirstChar(Char::uppercase)
+
+fun AlertKind.label(context: Context): String = context.getString(
+    when (this) {
+        AlertKind.TORNADO -> R.string.alert_kind_tornado
+        AlertKind.COASTAL -> R.string.alert_kind_coastal
+        AlertKind.HURRICANE -> R.string.alert_kind_hurricane
+        AlertKind.AVALANCHE -> R.string.alert_kind_avalanche
+        AlertKind.FIRE -> R.string.alert_kind_fire
+        AlertKind.WINTER -> R.string.alert_kind_winter
+        AlertKind.THUNDERSTORM -> R.string.alert_kind_thunderstorm
+        AlertKind.FLOOD -> R.string.alert_kind_flood
+        AlertKind.DUST -> R.string.alert_kind_dust
+        AlertKind.FOG -> R.string.alert_kind_fog
+        AlertKind.RAIN -> R.string.alert_kind_rain
+        AlertKind.HEAT -> R.string.alert_kind_heat
+        AlertKind.COLD -> R.string.alert_kind_cold
+        AlertKind.WIND -> R.string.alert_kind_wind
+        AlertKind.OTHER -> R.string.alert_kind_other
+    },
+)
 
 object WeatherSimulation {
     const val OFF = "off"
@@ -51,6 +79,32 @@ object WeatherSimulation {
                 expiresMillis = now + 6 * 60 * 60_000L,
             )
         }
+    }
+
+    fun alertOf(kind: AlertKind, now: Long, context: Context? = null): WeatherAlert = WeatherAlert(
+        id = "sim_${kind.name}",
+        event = context?.getString(R.string.simulation_kind_event, kind.label(context)) ?: "${kind.label} warning",
+        headline = context?.getString(R.string.simulation_kind_headline, kind.label(context)) ?: "${kind.label} warning in effect for your area",
+        severity = if (kind == AlertKind.TORNADO || kind == AlertKind.HURRICANE) AlertSeverity.EXTREME else AlertSeverity.SEVERE,
+        description = context?.getString(R.string.simulation_kind_description, kind.label(context)) ?: "Simulated ${kind.label.lowercase()} alert for testing how alerts are shown.",
+        effectiveMillis = now,
+        expiresMillis = now + 60 * 60_000L,
+        knownKind = kind,
+    )
+
+    val rainPresets = listOf(
+        RainSimulationPreset(OFF, "Off", emptyList()),
+        RainSimulationPreset("starting", "Starting soon", List(5) { 0.0 } + List(4) { 0.3 } + List(8) { 1.0 } + List(7) { 0.5 }),
+        RainSimulationPreset("raining", "Raining now", List(6) { 1.2 } + List(10) { 0.4 } + List(8) { 0.0 }),
+        RainSimulationPreset("stopping", "Stopping soon", listOf(0.9, 0.4, 0.2) + List(21) { 0.0 }),
+        RainSimulationPreset("heavy", "Heavy later", List(8) { 0.0 } + listOf(0.3, 0.8, 1.6, 2.4, 3.2, 4.0, 4.0, 3.0, 2.2, 1.4) + List(6) { 0.4 }),
+    )
+
+    fun rainFor(snapshot: WeatherSnapshot, id: String?, now: Long): WeatherSnapshot {
+        val preset = rainPresets.firstOrNull { it.id == id && it.id != OFF } ?: return snapshot
+        val first = now - now % Nowcast.SLOT_MS
+        val minutely = preset.mm.mapIndexed { index, mm -> MinutelyPrecipitation(first + index * Nowcast.SLOT_MS, mm) }
+        return snapshot.copy(extras = (snapshot.extras ?: WeatherExtras()).copy(minutely = minutely))
     }
 
     val presets = listOf(
@@ -159,6 +213,17 @@ object WeatherSimulation {
             AlertSeverity.SEVERE -> R.string.simulation_alert_severe
             AlertSeverity.EXTREME -> R.string.simulation_alert_extreme
             AlertSeverity.UNKNOWN -> R.string.simulation_alert_unknown
+        },
+    )
+
+    fun label(context: Context, preset: RainSimulationPreset): String = context.getString(
+        when (preset.id) {
+            OFF -> R.string.simulation_weather_off
+            "starting" -> R.string.nowcast_title_starting
+            "raining" -> R.string.nowcast_title_raining
+            "stopping" -> R.string.nowcast_title_stopping
+            "heavy" -> R.string.simulation_rain_heavy_later
+            else -> return preset.label
         },
     )
 

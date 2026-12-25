@@ -1,5 +1,7 @@
 package com.sameerasw.overcast.weather.provider
 
+import androidx.annotation.StringRes
+import com.sameerasw.overcast.R
 import com.sameerasw.overcast.OvercastApp
 import com.sameerasw.overcast.data.repository.SettingsRepository
 import com.sameerasw.overcast.weather.model.CityResult
@@ -12,7 +14,6 @@ import com.sameerasw.overcast.weather.model.WeatherLocation
 import com.sameerasw.overcast.weather.model.WeatherSnapshot
 import org.json.JSONException
 import org.json.JSONObject
-import java.util.Locale
 
 object OpenMeteoModels {
     class Model(val id: String?, val label: String)
@@ -40,8 +41,11 @@ class OpenMeteoProvider : WeatherProvider {
     override val displayName = "Open-Meteo"
     override val requiresApiKey = false
     override val signupUrl: String? = null
+    override val descriptionRes = R.string.provider_about_openmeteo
 
-    override suspend fun fetch(location: WeatherLocation, apiKey: String?): WeatherSnapshot {
+    override suspend fun fetch(location: WeatherLocation, apiKey: String?): WeatherSnapshot = fetchModel(location, OpenMeteoModels.selected())
+
+    internal suspend fun fetchModel(location: WeatherLocation, model: String?): WeatherSnapshot {
         val url = "https://api.open-meteo.com/v1/forecast?latitude=${location.latitude}&longitude=${location.longitude}" +
             "&current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,weather_code,wind_speed_10m," +
             "surface_pressure,wind_gusts_10m,wind_direction_10m,cloud_cover,precipitation,dew_point_2m" +
@@ -51,9 +55,9 @@ class OpenMeteoProvider : WeatherProvider {
             "&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max,weather_code,uv_index_max,sunrise,sunset,moon_phase," +
             "precipitation_sum,precipitation_hours,snowfall_sum,sunshine_duration,daylight_duration,wind_speed_10m_max," +
             "wind_gusts_10m_max,wind_direction_10m_dominant" +
-            "&minutely_15=precipitation&forecast_minutely_15=8" +
+            "&minutely_15=precipitation&forecast_minutely_15=24" +
             "&forecast_days=7&timezone=auto&wind_speed_unit=kmh&timeformat=unixtime" +
-            (OpenMeteoModels.selected()?.let { "&models=$it" } ?: "")
+            (model?.let { "&models=$it" } ?: "")
         val json = JSONObject(ProviderHttp.get(url))
         val place = location.name?.let { it to "" } ?: ProviderHttp.reverseGeocode(location.latitude, location.longitude)
         return try {
@@ -103,7 +107,7 @@ class OpenMeteoProvider : WeatherProvider {
                     ),
                 )
             }
-        }.take(HOURLY_COUNT)
+        }.take(MAX_FORECAST_HOURS)
 
         val code = current.optInt("weather_code")
         val temp = current.getDouble("temperature_2m")
@@ -151,7 +155,7 @@ class OpenMeteoProvider : WeatherProvider {
             tempC = temp,
             feelsLikeC = current.optDouble("apparent_temperature", temp),
             condition = conditionFor(code),
-            conditionText = textFor(code),
+            conditionText = OvercastApp.context.getString(textFor(code)),
             isDay = current.optInt("is_day", 1) == 1,
             humidity = current.optInt("relative_humidity_2m"),
             windKph = current.optDouble("wind_speed_10m"),
@@ -198,33 +202,33 @@ class OpenMeteoProvider : WeatherProvider {
         else -> WeatherCondition.UNKNOWN
     }
 
-    private fun textFor(code: Int): String = when (code) {
-        0 -> "Clear sky"
-        1 -> "Mainly clear"
-        2 -> "Partly cloudy"
-        3 -> "Overcast"
-        45, 48 -> "Fog"
-        51, 53, 55 -> "Drizzle"
-        56, 57 -> "Freezing drizzle"
-        61 -> "Light rain"
-        63 -> "Rain"
-        65 -> "Heavy rain"
-        66, 67 -> "Freezing rain"
-        71 -> "Light snow"
-        73 -> "Snow"
-        75, 86 -> "Heavy snow"
-        77 -> "Snow grains"
-        80, 81 -> "Rain showers"
-        82 -> "Violent rain showers"
-        85 -> "Snow showers"
-        95 -> "Thunderstorm"
-        96, 99 -> "Thunderstorm with hail"
-        else -> String.format(Locale.ROOT, "Weather %d", code)
+    @StringRes
+    private fun textFor(code: Int): Int = when (code) {
+        0 -> R.string.condition_clear
+        1 -> R.string.condition_mostly_clear
+        2 -> R.string.condition_partly_cloudy
+        3 -> R.string.condition_overcast
+        45, 48 -> R.string.condition_fog
+        51, 53, 55 -> R.string.condition_drizzle
+        56, 57 -> R.string.condition_freezing_drizzle
+        61 -> R.string.condition_light_rain
+        63 -> R.string.condition_rain
+        65 -> R.string.condition_heavy_rain
+        66, 67 -> R.string.condition_freezing_rain
+        71 -> R.string.condition_light_snow
+        73 -> R.string.condition_snow
+        75, 86 -> R.string.condition_heavy_snow
+        77 -> R.string.condition_snow_grains
+        80, 81 -> R.string.condition_rain_showers
+        82 -> R.string.condition_violent_showers
+        85 -> R.string.condition_snow_showers
+        95 -> R.string.condition_thunderstorm
+        96, 99 -> R.string.condition_thunderstorm_hail
+        else -> R.string.condition_unknown
     }
 
     private companion object {
         const val HOUR_MS = 60 * 60 * 1000L
         const val QUARTER_HOUR_MS = 15 * 60 * 1000L
-        const val HOURLY_COUNT = 24
     }
 }

@@ -1,5 +1,20 @@
 package com.sameerasw.overcast.ui.features.weather
 
+import com.sameerasw.overcast.weather.TemperatureUnit
+import com.sameerasw.overcast.R
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.draw.drawWithContent
+import android.content.Context
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.Animatable
@@ -35,6 +50,7 @@ import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.lerp
+import com.sameerasw.overcast.weather.WeatherFormat
 import com.sameerasw.overcast.weather.model.WeatherCondition
 import com.sameerasw.overcast.weather.model.WeatherSnapshot
 import kotlinx.coroutines.CoroutineScope
@@ -148,6 +164,35 @@ internal fun Modifier.timelineGestures(
 }
 
 @Composable
+internal fun Modifier.timelineSlider(timeline: WeatherTimeline, unit: TemperatureUnit): Modifier {
+    val context = LocalContext.current
+    val title = stringResource(R.string.timeline_mode)
+    val step by remember(timeline) { derivedStateOf { timeline.value.roundToInt() } }
+    val shown = timeline.points.getOrNull(step)?.let { point ->
+        listOf(
+            timelineDayLabel(context, point.timeMillis, System.currentTimeMillis()),
+            formatTime(context, point.timeMillis),
+            conditionLabel(context, point.condition),
+            WeatherFormat.temperature(point.tempC, unit),
+        ).joinToString(", ")
+    }.orEmpty()
+    return semantics {
+        contentDescription = title
+        stateDescription = shown
+        progressBarRangeInfo = ProgressBarRangeInfo(step.toFloat(), 0f..timeline.maxPosition.coerceAtLeast(1f), (timeline.points.size - 2).coerceAtLeast(0))
+        setProgress { target ->
+            timeline.cancelAnimation()
+            timeline.set(target.roundToInt().toFloat())
+            true
+        }
+    }
+}
+
+private fun Modifier.clipVertically(): Modifier = drawWithContent {
+    clipRect(left = -size.width, right = size.width * 2) { this@drawWithContent.drawContent() }
+}
+
+@Composable
 internal fun RollingClock(
     text: String,
     color: Color,
@@ -158,7 +203,7 @@ internal fun RollingClock(
     val tracker = remember { DirectionTracker() }
     val tracked = tracker.update(text)
     val rising = forward ?: tracked
-    Row(modifier.clipToBounds()) {
+    Row(modifier.clipVertically().spoken(text)) {
         text.forEachIndexed { index, char ->
             key(text.length - index) {
                 AnimatedContent(
@@ -168,11 +213,11 @@ internal fun RollingClock(
                         val sign = if (rising) 1 else -1
                         (slideInVertically(slide) { sign * it } + fadeIn())
                             .togetherWith(slideOutVertically(slide) { -sign * it } + fadeOut())
-                            .using(SizeTransform(clip = true))
+                            .using(SizeTransform(clip = false))
                     },
                     label = "timelineDigit",
                 ) { digit ->
-                    Text(digit.toString(), color = color, style = style, maxLines = 1, softWrap = false)
+                    Text(digit.toString(), color = color, style = style, maxLines = 1, softWrap = false, overflow = TextOverflow.Visible)
                 }
             }
         }
@@ -231,3 +276,5 @@ internal fun rememberAnimatedAvailable(target: Int): () -> Int {
     }
     return { animated.value.roundToInt() }
 }
+
+internal fun conditionLabel(context: Context, condition: WeatherCondition): String = WeatherFormat.conditionLabel(context, condition)

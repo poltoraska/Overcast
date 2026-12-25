@@ -1,5 +1,6 @@
 package com.sameerasw.overcast.weather.island
 
+import com.sameerasw.overcast.weather.DemoMode
 import com.sameerasw.overcast.weather.WeatherTime
 import android.content.Context
 import android.graphics.Bitmap
@@ -18,8 +19,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.Dp
 import com.sameerasw.overcast.ui.features.weather.WeatherPalette
 import com.sameerasw.overcast.ui.features.weather.drawSkyBody
-import com.sameerasw.overcast.ui.features.weather.drawableRes
 import com.sameerasw.overcast.ui.features.weather.rememberLocationScene
+import com.sameerasw.overcast.ui.features.weather.rememberScenePainter
 import com.sameerasw.overcast.ui.features.weather.rememberMinuteClock
 import com.sameerasw.overcast.ui.features.weather.sceneTint
 import androidx.compose.foundation.clickable
@@ -65,12 +66,13 @@ import androidx.compose.ui.unit.sp
 import com.sameerasw.island.sdk.HostInfo
 import com.sameerasw.island.sdk.compose.islandSnapshot
 import com.sameerasw.overcast.R
-import com.sameerasw.overcast.ui.theme.GoogleSansFlexRounded
+import com.sameerasw.overcast.ui.theme.AppFontFamily
 import com.sameerasw.overcast.data.repository.SettingsRepository
 import com.sameerasw.overcast.ui.components.WeatherIcon
 import com.sameerasw.overcast.weather.localizedConditionText
 import com.sameerasw.overcast.weather.WeatherFormat
-import com.sameerasw.overcast.weather.WeatherIconStyle
+import com.sameerasw.overcast.weather.icons.WeatherIconPacks
+import com.sameerasw.overcast.weather.icons.WeatherIconSet
 import com.sameerasw.overcast.weather.WeatherRepository
 import com.sameerasw.overcast.weather.WeatherUnits
 import com.sameerasw.overcast.weather.effects.DeviceWeatherHaptics
@@ -86,8 +88,8 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-private val body = TextStyle(color = Color.White.copy(alpha = 0.7f), fontSize = 13.sp, fontFamily = GoogleSansFlexRounded)
-private val title = TextStyle(color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, fontFamily = GoogleSansFlexRounded)
+private val body get() = TextStyle(color = Color.White.copy(alpha = 0.7f), fontSize = 13.sp, fontFamily = AppFontFamily)
+private val title get() = TextStyle(color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, fontFamily = AppFontFamily)
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -106,7 +108,7 @@ fun WeatherIslandExpanded(
     val snapshot = weather?.snapshot ?: state.snapshot
     val density = LocalDensity.current
     val units = weather?.units ?: remember(snapshot) { WeatherUnits.from(settings) }
-    val iconStyle = weather?.style ?: remember(snapshot) { WeatherIconStyle.fromId(settings.getWeatherIconStyle()) }
+    val iconStyle = weather?.style ?: remember(snapshot) { WeatherIconPacks.resolve(context, settings.getWeatherIconStyle()) }
     val effectSpec = weather?.effectSpec?.takeIf { host?.powerSave != true } ?: WeatherEffectSpec.None
     val haptics = remember(context) { DeviceWeatherHaptics(context).takeIf { settings.isWeatherHapticsEnabled() } }
     val clearTop = with(density) { (host?.cameraClearancePx ?: 0).toDp() }
@@ -146,7 +148,7 @@ fun WeatherIslandExpanded(
                     Spacer(Modifier.width(8.dp))
                 }
                 Text(
-                    text = snapshot?.locationName ?: stringResource(R.string.app_name),
+                    text = snapshot?.locationName?.let { DemoMode.name(it) } ?: stringResource(R.string.app_name),
                     style = title,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -217,7 +219,7 @@ private fun IslandSky(snapshot: WeatherSnapshot, clearTop: Dp, modifier: Modifie
         Canvas(Modifier.matchParentSize()) { drawSkyBody(snapshot, now) }
         if (scene != null) {
             Image(
-                painter = painterResource(scene.drawableRes),
+                painter = rememberScenePainter(scene),
                 contentDescription = null,
                 contentScale = ContentScale.FillWidth,
                 colorFilter = ColorFilter.tint(sceneTint(palette)),
@@ -294,7 +296,7 @@ private fun AlertCard(alert: WeatherAlert) {
 }
 
 @Composable
-private fun HourlyStrip(snapshot: WeatherSnapshot, units: WeatherUnits, iconStyle: WeatherIconStyle) {
+private fun HourlyStrip(snapshot: WeatherSnapshot, units: WeatherUnits, iconStyle: WeatherIconSet) {
     val context = LocalContext.current
     val hours = snapshot.upcomingHours().take(6)
     if (hours.isEmpty()) return
