@@ -8,6 +8,7 @@ import java.io.StringReader
 import java.time.DateTimeException
 import java.time.OffsetDateTime
 import java.util.Locale
+import java.util.UUID
 import javax.xml.parsers.DocumentBuilderFactory
 import kotlin.math.cos
 import kotlin.math.hypot
@@ -17,9 +18,12 @@ import org.xml.sax.InputSource
 internal class CapMessage(
     val identifier: String,
     val current: Boolean,
-    val replaces: Set<String>,
+    val replaces: Set<CapReference>,
     val infos: List<CapInfo>,
+    val sender: String?,
 )
+
+internal data class CapReference(val sender: String?, val identifier: String)
 
 internal class CapInfo(
     val language: String,
@@ -76,27 +80,40 @@ internal class CapCircle(private val latitude: Double, private val longitude: Do
 internal object CapAlerts {
     private const val DEFAULT_LANGUAGE = "en-US"
     private val WHITESPACE = Regex("\\s+")
+    // Roshydromet publishes translations as separate CAP messages, e.g. the same numeric ID with .EN and .RU.
+    // CAP identifiers are otherwise opaque: do not strip language-looking suffixes from other senders' IDs.
+    private val ROSHYDROMET_ID = Regex("^(2\\.49\\.0\\.1\\.643\\.0\\.\\d{8}\\.\\d{6}\\.\\d+\\.\\d+)\\.(?:EN|RU)$")
+
+    private fun reference(sender: String?, identifier: String): CapReference = CapReference(
+        sender,
+        if (sender == "web@mecom.ru") ROSHYDROMET_ID.matchEntire(identifier)?.groupValues?.get(1) ?: identifier else identifier,
+    )
 
     fun parse(xml: String): CapMessage? {
         val factory = DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }
         val alert = factory.newDocumentBuilder().parse(InputSource(StringReader(xml))).documentElement
         val identifier = alert.text("identifier") ?: return null
         val type = alert.text("msgType")
+        val sender = alert.text("sender")
         return CapMessage(
             identifier = identifier,
             current = alert.text("status") == "Actual" && (type == "Alert" || type == "Update"),
-            replaces = alert.text("references").orEmpty().split(WHITESPACE).mapNotNull { it.split(',').getOrNull(1) }.toSet() - identifier,
+            replaces = alert.text("references").orEmpty().split(WHITESPACE).mapNotNull {
+                val parts = it.split(',')
+                if (parts.size < 2) null else reference(parts[0], parts[1])
+            }.toSet() - reference(sender, identifier),
             infos = alert.children("info").map(::parseInfo),
+            sender = sender,
         )
     }
 
     fun select(messages: List<CapMessage>, latitude: Double, longitude: Double, locale: Locale, now: Long): List<WeatherAlert> {
         val replaced = messages.flatMap { it.replaces }.toSet()
         return messages
-            .filter { it.current && it.identifier !in replaced }
+            .filter { it.current && reference(it.sender, it.identifier) !in replaced }
             // Some offices send every language as its own message under one identifier.
-            .groupBy { it.identifier }
-            .flatMap { (identifier, translations) ->
+            .groupBy { reference(it.sender, it.identifier) }
+            .flatMap { (identity, translations) ->
                 val infos = translations.flatMap { it.infos }.filter { info ->
                     info.aboutWeather && info.event.isNotEmpty() && (info.expiresMillis ?: 0L) > now &&
                         (info.areas.isEmpty() || info.areas.any { it.contains(latitude, longitude) })
@@ -104,21 +121,27 @@ internal object CapAlerts {
                 val language = bestLanguage(infos.map { it.language }.distinct(), locale)
                 infos.filter { it.language == language }.map { info ->
                     val versions = versionsOf(info, infos)
+                    val kind = kindOf(versions)
+                    val level = levelOf(versions)
+                    val headline = info.headline.ifEmpty { info.event }
+                    // Distinct info blocks may share event and time. Include their content in a stable UI identity.
+                    val key = listOf(identity.sender, identity.identifier, info.event, headline, info.description,
+                        info.severity.name, info.startsMillis, info.expiresMillis, info.source, kind?.name, level?.name)
+                        .joinToString("\u0000") { it?.toString().orEmpty() }
                     WeatherAlert(
-                        id = "$identifier:${info.event}:${info.startsMillis}".hashCode().toString(),
+                        id = UUID.nameUUIDFromBytes(key.toByteArray(Charsets.UTF_8)).toString(),
                         event = info.event,
-                        headline = info.headline.ifEmpty { info.event },
+                        headline = headline,
                         severity = info.severity,
                         description = info.description,
                         effectiveMillis = info.startsMillis,
                         expiresMillis = info.expiresMillis,
                         source = info.source,
-                        knownKind = kindOf(versions),
-                        knownLevel = levelOf(versions),
+                        knownKind = kind,
+                        knownLevel = level,
                     )
-                }
+                }.distinct()
             }
-            .distinctBy { listOf(it.event, it.severity, it.effectiveMillis, it.expiresMillis) }
     }
 
     // A name we can't read is often clear in one of the warning's other languages.

@@ -23,9 +23,9 @@ class CapAlertsTest {
         "<severity>$severity</severity><onset>2026-12-24T13:00:00+05:30</onset>$expires<senderName>Met Office</senderName>" +
         "<headline>$event warning</headline><area><areaDesc>Area</areaDesc><polygon>$polygon</polygon></area></info>"
 
-    private fun message(id: String, vararg infos: String, type: String = "Alert", references: String = "") = CapAlerts.parse(
+    private fun message(id: String, vararg infos: String, type: String = "Alert", references: String = "", sender: String = "a@b.c") = CapAlerts.parse(
         """<?xml version='1.0' encoding='utf-8'?><alert xmlns="urn:oasis:names:tc:emergency:cap:1.2"><identifier>$id</identifier>""" +
-            "<status>Actual</status><msgType>$type</msgType><references>$references</references>${infos.joinToString("")}</alert>",
+            "<sender>$sender</sender><status>Actual</status><msgType>$type</msgType><references>$references</references>${infos.joinToString("")}</alert>",
     )!!
 
     private fun select(vararg messages: CapMessage, locale: Locale = Locale.ENGLISH) =
@@ -63,6 +63,75 @@ class CapAlertsTest {
         val together = message("2", info("Sturm", "de-DE"), info("Storm", "en-GB"), info("Tempête", "fr"))
         assertEquals(listOf("Storm"), select(together, locale = Locale.JAPANESE).map { it.event })
         assertEquals(listOf("Sturm"), select(together, locale = Locale.GERMAN).map { it.event })
+    }
+
+    // Identifiers/sender follow the feed observed for Novorossiysk on 2027-01-02.
+    private val russianOffice = "web@mecom.ru"
+    private val warningId = "2.49.0.1.643.0.20270102.090140.0286157.00"
+
+    @Test fun russianOfficeLanguageSuffixesAreOneWarning() {
+        val english = message("$warningId.EN", info("Fog", "en"), sender = russianOffice)
+        val russian = message("$warningId.RU", info("Туман", "ru"), sender = russianOffice)
+        assertEquals(listOf("Туман"), select(english, russian, locale = Locale.forLanguageTag("ru-RU")).map { it.event })
+        assertEquals(listOf("Fog"), select(english, russian).map { it.event })
+        assertEquals(listOf("Fog"), select(english, russian, locale = Locale.forLanguageTag("uk-UA")).map { it.event })
+        assertEquals(listOf("Туман"), select(russian, english, locale = Locale.forLanguageTag("ru")).map { it.event })
+        assertEquals("Туман warning", select(english, russian, locale = Locale.forLanguageTag("ru")).single().headline)
+    }
+
+    @Test fun updatesAndCancellationsReplaceBothLanguageVariants() {
+        val oldEnglish = message("$warningId.EN", info("Fog", "en"), sender = russianOffice)
+        val oldRussian = message("$warningId.RU", info("Туман", "ru"), sender = russianOffice)
+        val updated = message("2.49.0.1.643.0.20270102.090356.0286158.00.RU", info("Обновлённый туман", "ru"),
+            type = "Update", references = "$russianOffice,$warningId.RU,2027-01-02T09:01:40Z", sender = russianOffice)
+        assertEquals(listOf("Обновлённый туман"), select(oldEnglish, oldRussian, updated, locale = Locale.forLanguageTag("ru")).map { it.event })
+        val cancelled = message("cancel", type = "Cancel", references = "$russianOffice,$warningId.EN,2027-01-02T09:01:40Z", sender = russianOffice)
+        assertTrue(select(oldEnglish, oldRussian, cancelled).isEmpty())
+    }
+
+    @Test fun languageLookingSuffixesFromOtherSendersRemainIndependent() {
+        val english = message("$warningId.EN", info("Fog", "en"), sender = "another@example.org")
+        val russian = message("$warningId.RU", info("Туман", "ru"), sender = "another@example.org")
+        assertEquals(2, select(english, russian, locale = Locale.forLanguageTag("ru")).size)
+        val unrelatedEnglish = message("other.EN", info("Fog", "en"), sender = russianOffice)
+        val unrelatedRussian = message("other.RU", info("Туман", "ru"), sender = russianOffice)
+        assertEquals(2, select(unrelatedEnglish, unrelatedRussian).size)
+    }
+
+    @Test fun separateWarningsWithTheSameTypeAndTimesAreNotCollapsed() {
+        val first = message("$warningId.RU", info("Туман", "ru"), sender = russianOffice)
+        val second = message("2.49.0.1.643.0.20270102.090140.0286159.00.RU", info("Туман", "ru"), sender = russianOffice)
+        val selected = select(first, second, locale = Locale.forLanguageTag("ru"))
+        assertEquals(2, selected.size)
+        assertEquals(2, selected.map { it.id }.distinct().size)
+    }
+
+    @Test fun senderIsPartOfIdentityAndReplacementReferences() {
+        val first = message("1", info("Wind"), sender = "first@example.org")
+        val second = message("1", info("Wind"), sender = "second@example.org")
+        assertEquals(2, select(first, second).size)
+        val cancellation = message("2", type = "Cancel", references = "first@example.org,1,2026-12-24T01:00:00Z", sender = "first@example.org")
+        assertEquals(select(second).single().id, select(first, second, cancellation).single().id)
+    }
+
+    @Test fun duplicateCopiesOfTheSameMessageDoNotAddCards() {
+        val warning = message("$warningId.RU", info("Туман", "ru"), sender = russianOffice)
+        assertEquals(1, select(warning, warning, locale = Locale.forLanguageTag("ru")).size)
+    }
+
+    @Test fun unavailablePreferredTranslationFallsBackToAvailableOne() {
+        val warning = message("$warningId.RU", info("Туман", "ru"), sender = russianOffice)
+        assertEquals(listOf("Туман"), select(warning).map { it.event })
+    }
+
+    @Test fun differentInfoBlocksInOneMessageHaveDistinctStableIds() {
+        val first = info("Wind").replace("</headline>", "</headline><description>Aa</description>")
+        val second = info("Wind").replace("</headline>", "</headline><description>BB</description>")
+        val selected = select(message("multi", first, second))
+        assertEquals(2, selected.size)
+        assertEquals(2, selected.map { it.id }.distinct().size)
+        assertEquals(setOf("Aa", "BB"), selected.map { it.description }.toSet())
+        assertEquals(selected.map { it.id }.toSet(), select(message("multi", second, first)).map { it.id }.toSet())
     }
 
     @Test fun norwegianTagsMatchEachOther() {
